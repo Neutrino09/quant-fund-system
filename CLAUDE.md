@@ -161,6 +161,7 @@ Secrets in GitHub Actions and Render — never in code or YAML.
 | `PRICE_REQUEST_DELAY_SECONDS` | No | Default `0.5` — Yahoo throttles request bursts; raise if seeing frequent throttling-looking failures (`"Expecting value: line 1 column 1"` on valid tickers ≠ a bad/delisted ticker) |
 | `PRICE_REQUEST_TIMEOUT_SECONDS` | No | Default `15` — prevents one stalled connection from hanging the whole daily run; a timeout here is treated as retryable and falls back to Tiingo |
 | `PRICE_MAX_CONSECUTIVE_FAILURES` | No | Default `15` — N consecutive failures across both providers signals broad throttling, not coincidence; run stops early and retries next scheduled run |
+| `PRICE_MAX_STALE_SESSIONS` | No | Default `5` — a ticker trailing the universe's newest price by more sessions than this gets NULL momentum and low-vol |
 | `FUNDAMENTALS_STALENESS_DAYS` | No | Default `80` |
 | `FUNDAMENTALS_REQUEST_DELAY_SECONDS` | No | Default `0.2` — EDGAR's real limit is 10 req/sec SEC-wide (not per-key); default stays comfortably under that |
 | `FUNDAMENTALS_MAX_CONSECUTIVE_FAILURES` | No | Default `15` — same early-stop protection as price ingestion |
