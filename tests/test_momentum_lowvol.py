@@ -7,6 +7,7 @@ from src.scoring.momentum_lowvol import (
     LOWVOL_MIN_ROWS,
     MOMENTUM_MIN_ROWS,
     compute_momentum_and_lowvol,
+    find_stale_tickers,
 )
 
 
@@ -83,6 +84,39 @@ class TestMomentumAndLowVol(unittest.TestCase):
         self.assertIn("A", momentum)
         self.assertIn("B", momentum_skipped)
         self.assertNotIn("B", momentum)
+
+
+class TestFindStaleTickers(unittest.TestCase):
+    def test_flags_only_tickers_past_the_limit(self):
+        panel = pd.concat([
+            _price_panel("NOW", [1.0] * 30),
+            _price_panel("AT_LIMIT", [1.0] * 25),  # 5 sessions behind
+            _price_panel("PAST_LIMIT", [1.0] * 24),  # 6 sessions behind
+        ])
+        self.assertEqual(find_stale_tickers(panel, max_stale_sessions=5), {"PAST_LIMIT": 6})
+
+    def test_counts_sessions_not_calendar_days(self):
+        # Prices on Jan 2 and Jan 20 with nothing between: 18 calendar
+        # days, but only one session behind.
+        panel = pd.DataFrame({
+            "ticker": ["A", "B", "B"],
+            "date": [date(2024, 1, 2), date(2024, 1, 2), date(2024, 1, 20)],
+            "price": [1.0, 1.0, 1.0],
+        })
+        self.assertEqual(find_stale_tickers(panel, max_stale_sessions=0), {"A": 1})
+
+    def test_rows_without_a_price_do_not_count_as_fresh(self):
+        panel = pd.concat([_price_panel("NOW", [1.0] * 30), _price_panel("BLANK", [1.0] * 10 + [None] * 20)])
+        self.assertEqual(find_stale_tickers(panel, max_stale_sessions=5), {"BLANK": 20})
+
+    def test_whole_feed_stopping_is_not_detected(self):
+        # Locks in the documented limit: with every ticker equally old
+        # there is nothing to trail. That needs a feed-level check.
+        panel = pd.concat([_price_panel("A", [1.0] * 30), _price_panel("B", [1.0] * 30)])
+        self.assertEqual(find_stale_tickers(panel), {})
+
+    def test_empty_panel(self):
+        self.assertEqual(find_stale_tickers(pd.DataFrame()), {})
 
 
 if __name__ == "__main__":

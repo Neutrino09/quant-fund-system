@@ -135,6 +135,41 @@ class TestRunFactorScoring(unittest.TestCase):
 
         job.note.assert_called_once()
 
+    @patch("src.scoring.run_factor_scoring.data_fetch")
+    def test_ticker_whose_prices_stopped_gets_null_price_factors(self, mock_data_fetch):
+        # OLD has plenty of rows, but its last price is 21 sessions older
+        # than everyone else's. Its scores would describe last month, so
+        # both price factors must be NULL and the run must say why.
+        mock_data_fetch.fetch_active_universe.return_value = _fake_universe(
+            [("AAA", "Tech"), ("BBB", "Tech"), ("OLD", "Tech")]
+        )
+        dates = [d.date() for d in pd.bdate_range(end="2026-07-13", periods=280)]
+
+        def _rows(ticker, base, days):
+            prices = [base + (i % 7) for i in range(len(days))]
+            return pd.DataFrame({"ticker": ticker, "date": days, "close": prices,
+                                 "adj_close": prices, "price": prices})
+
+        mock_data_fetch.fetch_price_panel.return_value = pd.concat(
+            [_rows("AAA", 100.0, dates), _rows("BBB", 50.0, dates), _rows("OLD", 20.0, dates[:-21])]
+        )
+        mock_data_fetch.fetch_latest_fundamentals.return_value = pd.DataFrame(
+            columns=["ticker", "report_date", "filed_date", "roe", "ev_ebitda", "fcf_yield", "debt_equity", "earnings_variance"]
+        )
+        conn = MagicMock()
+        cursor = MagicMock()
+        conn.cursor.return_value.__enter__.return_value = cursor
+
+        summary = run_factor_scoring.run(conn, score_date=date(2026, 7, 13))
+
+        rows = {row[0]: row for row in cursor.executemany.call_args[0][1]}
+        momentum_z, lowvol_z = rows["OLD"][2], rows["OLD"][5]
+        self.assertIsNone(momentum_z)
+        self.assertIsNone(lowvol_z)
+        self.assertIsNotNone(rows["AAA"][2])
+        self.assertIsNotNone(rows["BBB"][5])
+        self.assertEqual(summary["stale_prices"], {"OLD": 21})
+
 
 if __name__ == "__main__":
     unittest.main()
