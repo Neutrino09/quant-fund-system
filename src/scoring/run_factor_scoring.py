@@ -29,7 +29,7 @@ from datetime import date
 from typing import Dict
 
 from . import data_fetch
-from .momentum_lowvol import compute_momentum_and_lowvol
+from .momentum_lowvol import compute_momentum_and_lowvol, find_stale_tickers
 from .quality_value import QUALITY_SUB_METRICS, VALUE_SUB_METRICS, compute_quality_value_raw
 from .zscore import average_available_zscores, sector_zscore
 
@@ -50,6 +50,14 @@ def run(conn, job=None, score_date=None) -> dict:
 
     price_panel = data_fetch.fetch_price_panel(conn, as_of=score_date)
     fundamentals_panel = data_fetch.fetch_latest_fundamentals(conn, as_of=score_date)
+
+    # Stale tickers leave the panel before scoring, so they also can't skew
+    # the sector mean their peers are compared against. The panel can hold
+    # tickers no longer in the universe; only active ones are reported.
+    stale = find_stale_tickers(price_panel)
+    if stale:
+        price_panel = price_panel[~price_panel["ticker"].isin(stale)]
+    stale_active = {t: missed for t, missed in stale.items() if t in sector_map}
 
     momentum_raw, lowvol_raw, momentum_skipped, lowvol_skipped = compute_momentum_and_lowvol(price_panel)
     quality_sub_raw, value_sub_raw = compute_quality_value_raw(fundamentals_panel)
@@ -83,7 +91,7 @@ def run(conn, job=None, score_date=None) -> dict:
 
     summary = _build_diagnostic_summary(
         total_active, momentum_z, lowvol_z, quality_z, value_z,
-        momentum_skipped, lowvol_skipped,
+        momentum_skipped, lowvol_skipped, stale_active,
     )
     _print_diagnostics(summary)
     if job:
@@ -92,7 +100,8 @@ def run(conn, job=None, score_date=None) -> dict:
             f"momentum={summary['momentum']['populated']}/{total_active}, "
             f"lowvol={summary['lowvol']['populated']}/{total_active}, "
             f"quality={summary['quality']['populated']}/{total_active}, "
-            f"value={summary['value']['populated']}/{total_active}"
+            f"value={summary['value']['populated']}/{total_active}, "
+            f"stale_prices={len(stale_active)}"
         )
     return summary
 
@@ -113,13 +122,14 @@ def _upsert_factor_scores(conn, rows, run_type: str, run_id: str):
             )
 
 
-def _build_diagnostic_summary(total_active, momentum_z, lowvol_z, quality_z, value_z, momentum_skipped, lowvol_skipped) -> dict:
+def _build_diagnostic_summary(total_active, momentum_z, lowvol_z, quality_z, value_z, momentum_skipped, lowvol_skipped, stale_prices) -> dict:
     scored_at_least_one = len(
         set(momentum_z) | set(lowvol_z) | set(quality_z) | set(value_z)
     )
     return {
         "total_active": total_active,
         "scored_at_least_one": scored_at_least_one,
+        "stale_prices": stale_prices,
         "momentum": {
             "populated": len(momentum_z),
             "missing": total_active - len(momentum_z),
@@ -148,3 +158,7 @@ def _print_diagnostics(summary: dict):
         s = summary[factor]
         extra = f" ({s['insufficient_history']} due to insufficient price history)" if "insufficient_history" in s else ""
         print(f"  {factor}: {s['populated']}/{total} scored, {s['missing']}/{total} missing{extra}")
+    if summary["stale_prices"]:
+        oldest_first = sorted(summary["stale_prices"].items(), key=lambda item: (-item[1], item[0]))
+        listed = ", ".join(f"{ticker} ({missed} sessions behind)" for ticker, missed in oldest_first)
+        print(f"  stale prices: {len(oldest_first)}/{total} left out of momentum and lowvol: {listed}")

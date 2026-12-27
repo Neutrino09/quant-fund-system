@@ -17,8 +17,15 @@ HIGHER raw value always means "better" for this factor, consistent with
 momentum/quality/value's sign convention before z-scoring — z-scoring a
 mix of "higher raw = better" and "lower raw = better" columns without
 normalizing signs first would silently invert the factor's meaning.
+
+Stale prices: both factors are measured backward from a ticker's LAST
+stored price, so a ticker whose prices stopped arriving would be scored
+on an old window as if it were current. Row counts can't catch that.
+find_stale_tickers() does, and run_factor_scoring.py drops those tickers
+from the panel so both factors are NULL (missing data -> NULL).
 """
 
+import os
 from typing import Dict, Set, Tuple
 
 import pandas as pd
@@ -29,6 +36,31 @@ MOMENTUM_MIN_ROWS = MOMENTUM_LOOKBACK_TRADING_DAYS + 1  # need a price AT the lo
 
 LOWVOL_WINDOW_TRADING_DAYS = 60
 LOWVOL_MIN_ROWS = LOWVOL_WINDOW_TRADING_DAYS + 1  # need N+1 prices for N returns
+
+# How many sessions a ticker may trail the newest one in the panel before
+# its prices count as stale. The daily ingestion budget can leave healthy
+# tickers a session or two behind, so 0 would drop good data. A ticker that
+# fails 3 times waits PRICE_FAILED_RETRY_COOLDOWN_DAYS (14 days, about 10
+# sessions) for its next try, so 10 would miss the case this exists for.
+MAX_STALE_SESSIONS = int(os.environ.get("PRICE_MAX_STALE_SESSIONS", "5"))
+
+
+def find_stale_tickers(price_panel: pd.DataFrame, max_stale_sessions: int = MAX_STALE_SESSIONS) -> Dict[str, int]:
+    """Returns {ticker: sessions behind} for tickers whose last price
+    trails the panel's newest session by more than max_stale_sessions.
+
+    The panel's own dates serve as the trading calendar, so weekends and
+    holidays never count. The tradeoff: if prices stop for EVERY ticker at
+    once, nothing trails anything and this returns {}."""
+    if price_panel.empty:
+        return {}
+
+    priced = price_panel.dropna(subset=["price"])
+    session_index = {day: i for i, day in enumerate(sorted(set(priced["date"])))}
+    newest = len(session_index) - 1
+
+    behind = {ticker: newest - session_index[last] for ticker, last in priced.groupby("ticker")["date"].max().items()}
+    return {ticker: missed for ticker, missed in behind.items() if missed > max_stale_sessions}
 
 
 def compute_momentum_and_lowvol(price_panel: pd.DataFrame) -> Tuple[Dict[str, float], Dict[str, float], Set[str], Set[str]]:
